@@ -900,27 +900,34 @@ function startFinalSubmission(onConfirmed){
    When a new participant confirms her name and email, the survey asks the Apps Script for the next line of
    this session's balanced list (blocks of 12 covering every rule x block order x Task B order once).
    The session is named in the link: .../index.html?session=10Dec-AM (otherwise "default").
-   If the list cannot be reached within 10 seconds, the independent random draws made at page load are kept.
+   If the list cannot be reached (two tries of up to 20 seconds), the independent random draws made at page load are kept.
    Recorded in meta.assignment: source ('balanced list' or 'random ...'), session and position in the list. */
 const SESSION_ID = (function(){ try{ return (new URLSearchParams(location.search).get('session') || 'default').slice(0,60); }catch(e){ return 'default'; } })();
 function getAssignment(){
   if(!GOOGLE_SHEET_WEBAPP_URL){ R.assignment = { source: 'random (no sheet set up)', session: SESSION_ID }; return Promise.resolve(); }
-  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(()=>ctrl.abort(), 10000) : null;
-  const url = GOOGLE_SHEET_WEBAPP_URL + '?action=assign&session=' + encodeURIComponent(SESSION_ID) + '&pid=' + encodeURIComponent(R.pid);
-  return fetch(url, { method: 'GET', redirect: 'follow', signal: ctrl ? ctrl.signal : undefined })
-    .then(r=>r.text()).then(t=>{
-      let j = null; try{ j = JSON.parse(t); }catch(e){}
-      const ok = j && j.ok === true && [1,2,3].indexOf(Number(j.condition)) !== -1 &&
-                 ['B2-B3','B3-B2'].indexOf(j.blockOrder) !== -1 && ['B-F','F-B'].indexOf(j.taskBStakeOrder) !== -1;
-      if(ok){
-        R.condition = Number(j.condition); R.blockOrder = j.blockOrder; R.taskBStakeOrder = j.taskBStakeOrder;
-        R.assignment = { source: 'balanced list', session: j.session, position: j.position };
-      } else {
-        R.assignment = { source: 'random (list refused: ' + ((j && j.error) || 'bad reply') + ')', session: SESSION_ID };
-      }
-    }).catch(()=>{ R.assignment = { source: 'random (list not reachable)', session: SESSION_ID }; })
-    .finally(()=>{ if(timer) clearTimeout(timer); });
+  // Up to two tries of up to 20 seconds each (the sheet can be slow when a whole room starts at once).
+  const tryOnce = ()=>{
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(()=>ctrl.abort(), 20000) : null;
+    const url = GOOGLE_SHEET_WEBAPP_URL + '?action=assign&session=' + encodeURIComponent(SESSION_ID) + '&pid=' + encodeURIComponent(R.pid);
+    return fetch(url, { method: 'GET', redirect: 'follow', signal: ctrl ? ctrl.signal : undefined })
+      .then(r=>r.text()).then(t=>{ let j = null; try{ j = JSON.parse(t); }catch(e){} return j ? j : { ok:false, error:'bad reply' }; })
+      .catch(()=>({ ok:false, error:'not reachable' }))
+      .finally(()=>{ if(timer) clearTimeout(timer); });
+  };
+  const valid = j => j && j.ok === true && [1,2,3].indexOf(Number(j.condition)) !== -1 &&
+                     ['B2-B3','B3-B2'].indexOf(j.blockOrder) !== -1 && ['B-F','F-B'].indexOf(j.taskBStakeOrder) !== -1;
+  let tries = 0;
+  const attempt = ()=>{ tries++; return tryOnce().then(j=>{
+    if(valid(j)){
+      R.condition = Number(j.condition); R.blockOrder = j.blockOrder; R.taskBStakeOrder = j.taskBStakeOrder;
+      R.assignment = { source: 'balanced list', session: j.session, position: j.position, tries: tries };
+      return;
+    }
+    if(tries < 2) return new Promise(res=>setTimeout(res, 1000 + Math.random()*2000)).then(attempt);
+    R.assignment = { source: 'random (' + (j && j.error === 'not reachable' ? 'list not reachable' : 'list refused: ' + ((j && j.error) || 'bad reply')) + ')', session: SESSION_ID, tries: tries };
+  }); };
+  return attempt();
 }
 
 /* =====================================================================
@@ -1965,7 +1972,7 @@ addSection(sidx, `
   <div class="instructions" style="line-height:1.6;">
     <p style="margin:0 0 10px;">You will now attempt <b>two assessment tests</b> of <b>10 questions each</b>.</p>
     <p style="margin:0 0 10px;">You will earn points based on your answers in these tests. At the end, each point will be converted to money at the rate of <b>1 point = Rs. ${RULE.rsPerPoint}</b>.</p>
-    <p style="margin:0 0 10px;">Each test has a time limit of 18 minutes. A <b style="color:#d32f2f;">red timer</b> at the top right of the screen counts down from 18:00, and the test closes automatically when time runs out.</p>
+    <p style="margin:0 0 10px;">Each test has a time limit of 20 minutes. A <b style="color:#d32f2f;">red timer</b> at the top right of the screen counts down from 20:00, and the test closes automatically when time runs out.</p>
     <p style="margin:0;">Please read the instructions at the top of each test carefully.</p>
   </div>
   <div class="navrow"><button onclick="finishTestsIntro()">Continue</button></div>
@@ -2059,13 +2066,13 @@ addSection(sidx, `
     This test contains 10 multiple-choice questions. For each question, select the single best answer by choosing any one of the four options A, B, C, or D.
     <br><b>Scoring rule:</b> Correct answer = <b>${ptsStr(RULE.correct)}</b> ${ptWord(RULE.correct)}. Incorrect answer = <b>0</b> points.
     <br>Each question appears on its own page; use the Next button to move through them.
-    <br><b>Time allowed: 18 minutes.</b> The red timer at the top right of the screen counts down from 18:00. When time runs out, the test closes automatically and your answers are submitted as they are.
+    <br><b>Time allowed: 20 minutes.</b> The red timer at the top right of the screen counts down from 20:00. When time runs out, the test closes automatically and your answers are submitted as they are.
     <br><b>Calculator, paper and pen:</b> You may use the on-screen calculator (the &ldquo;Open Calculator&rdquo; button at the bottom right; it is not available on verbal questions) and a paper and pen if needed. Your screen is kept on while the survey is open, so it will not lock while you work on paper. <b style="color:#c62828;">Do not switch to another tab or window, take screenshots or copy/paste any text out of the survey.</b> Taking screenshots, copying text or leaving the survey page repeatedly closes your survey.
   </div>
   ${renderPagedMCQ('stage1', orderedQuestions(STAGE1_QUESTIONS, R.orderStage1), {allowSkip:false}, 'finishStage1', 'Submit')}
 `);
 const SEC_STAGE1 = sidx; sidx++;
-function beginStage1(sec){ startTimer(sec!=null ? sec : 18*60, null, ()=>{ finishStage1(true); }); qlogStart('stage1'); }
+function beginStage1(sec){ startTimer(sec!=null ? sec : 20*60, null, ()=>{ finishStage1(true); }); qlogStart('stage1'); }
 window.finishStage1 = function(auto){
   stopTimer(); qlogStop('stage1', auto ? 'timeout' : 'submit');
   const {result} = collectMCQ(STAGE1_QUESTIONS);
@@ -2104,7 +2111,7 @@ addSection(sidx, `
     <b>Your Scoring Rule for This Test:</b><br>
     Correct answer = <b>${ptsStr(RULE.correct)}</b> ${ptWord(RULE.correct)}. Wrong answer = <b>${ptsStr(RULE.wrong)}</b> ${ptWord(RULE.wrong)}. Skipped = <b>0</b> points.
     <br><br>You must either choose any one of the four options A, B, C, D or tick the Skip box for every question. Skipping a question will not reward or cost you any score.
-    <br><b>Time allowed: 18 minutes.</b> The red timer at the top right of the screen counts down from 18:00. When time runs out, the test closes automatically and your answers are submitted as they are.
+    <br><b>Time allowed: 20 minutes.</b> The red timer at the top right of the screen counts down from 20:00. When time runs out, the test closes automatically and your answers are submitted as they are.
   </div>
   <div class="navrow"><button onclick="goTo(${sidx+1})">Continue to Attention Check</button></div>
 `);
@@ -2199,13 +2206,13 @@ addSection(sidx, `
   <div class="instructions">
     <b>Scoring rule:</b> Correct answer = <b>${ptsStr(RULE.correct)}</b> ${ptWord(RULE.correct)}. Wrong answer = <b>${ptsStr(RULE.wrong)}</b> ${ptWord(RULE.wrong)}. Skipped = <b>0</b> points.
     <br>Each of the 10 questions appears on a separate page. For each question, either choose one of the four options (A, B, C or D) or tick the Skip box. You can go back to any question at any time and change your answer. If you leave a question without choosing an option or ticking Skip, it will be counted as a Skip at the end.
-    <br><b>Time allowed: 18 minutes.</b> The red timer at the top right of the screen counts down from 18:00. When time runs out, the test closes automatically and your answers are submitted as they are.
+    <br><b>Time allowed: 20 minutes.</b> The red timer at the top right of the screen counts down from 20:00. When time runs out, the test closes automatically and your answers are submitted as they are.
     <br><b>Calculator, paper and pen:</b> You may use the on-screen calculator (the &ldquo;Open Calculator&rdquo; button at the bottom right; it is not available on verbal questions) and a paper and pen if needed. Your screen is kept on while the survey is open, so it will not lock while you work on paper. <b style="color:#c62828;">Do not switch to another tab or window, take screenshots or copy/paste any text out of the survey.</b> Taking screenshots, copying text or leaving the survey page repeatedly closes your survey.
   </div>
   ${renderPagedMCQ('stage2', orderedQuestions(STAGE2_QUESTIONS, R.orderStage2), {allowSkip:true}, 'finishStage2', 'Submit')}
 `);
 const SEC_STAGE2 = sidx; sidx++;
-function beginStage2(sec){ startTimer(sec!=null ? sec : 18*60, null, ()=>finishStage2(true)); qlogStart('stage2'); }
+function beginStage2(sec){ startTimer(sec!=null ? sec : 20*60, null, ()=>finishStage2(true)); qlogStart('stage2'); }
 window.finishStage2 = function(auto){
   stopTimer(); qlogStop('stage2', auto ? 'timeout' : 'submit');
   const {result} = collectMCQ(STAGE2_QUESTIONS);
@@ -2220,8 +2227,8 @@ window.finishStage2 = function(auto){
 // question; after submission one question (R.stage3PaidQuestion) is paid under the robot rule.
 const STAGE3_WIN_AMOUNT = 50;      // Rs. won under the robot rule
 const STAGE3_NEW_ANSWER_PAY = 10;  // Rs. per correct answer to a question skipped / not answered in the test
-const STAGE3_REATTEMPT_SEC = 60;      // Part 1: seconds per skipped / not-reached question
-const STAGE3_CONF_SEC = 3*60;         // Part 2: seconds for all confidence reports
+const STAGE3_REATTEMPT_SEC = 90;      // Part 1: seconds per skipped / not-answered question
+const STAGE3_CONF_SEC = 4*60;         // Part 2: seconds for all confidence reports
 const S3_PRACTICE = { text: 'Which of these numbers is a prime number?', opts: ['21', '27', '29', '33'], ans: 2 };
 addSection(sidx, `
   <h1 class="sec-title" data-onshow="stage3intro">Block ${BL_PEN} &middot; Review Task</h1>
@@ -2234,7 +2241,7 @@ addSection(sidx, `
       <b>Part 1: Questions you skipped or did not answer</b>
       <ul style="margin:8px 0 8px 18px;padding:0;">
         <li>You skipped or did not answer <b><span id="s3introN"></span></b> in the test. You must now attempt each of them again, one question per page.</li>
-        <li>You have <b>1 minute for each question</b>. The red timer at the top right shows the time left. When the minute runs out, the next question opens automatically and that question earns nothing.</li>
+        <li>You have <b>1.5 minutes (1 minute 30 seconds) for each question</b>. The red timer at the top right shows the time left. When the time runs out, the next question opens automatically and that question earns nothing.</li>
         <li>You must choose an answer before moving on, and you cannot go back to an earlier question.</li>
         <li>You earn <b>Rs. ${STAGE3_NEW_ANSWER_PAY}</b> for each correct answer.</li>
       </ul>
@@ -2324,8 +2331,8 @@ function stage2StatusFor(q){
 }
 // Review Task questions. STAGE3_LIST: all 10 penalty-test questions (skipped / not answered first, then answered,
 // each group in this participant's random order R.orderStage3). STAGE3_OPEN: the skipped / not-reached ones.
-// Pages 0 .. nOpen-1 are Part 1 (re-attempts, 1 minute each, no going back); pages nOpen .. nOpen+9 are Part 2
-// (confidence on all 10 questions, answers locked, 3 minutes in total).
+// Pages 0 .. nOpen-1 are Part 1 (re-attempts, 1.5 minutes each, no going back); pages nOpen .. nOpen+9 are Part 2
+// (confidence on all 10 questions, answers locked, 4 minutes in total).
 let STAGE3_LIST = [], STAGE3_OPEN = [];
 function stage3List(){
   const all = orderedQuestions(STAGE2_QUESTIONS, R.orderStage3);
@@ -2343,7 +2350,7 @@ function renderStage3(){
     const st = stage2StatusFor(q);
     const qid = q.id + '_s3';
     return `<div class="qpage${i===0?' active':''}" data-stage="stage3" data-page="${i}">
-      ${i===0 ? `<div class="instructions warn" style="padding:8px 14px;margin:10px 0;"><b>Part 1: questions you skipped or did not answer.</b> 1 minute per question; you cannot go back.</div>` : ''}
+      ${i===0 ? `<div class="instructions warn" style="padding:8px 14px;margin:10px 0;"><b>Part 1: questions you skipped or did not answer.</b> 1.5 minutes per question; you cannot go back.</div>` : ''}
       <h2 class="part-title">${q.part}</h2>
       <p class="qcounter">Part 1 &middot; Question ${i+1} of ${nA}</p>
       <div class="card" data-qid="${qid}">
@@ -2361,7 +2368,7 @@ function renderStage3(){
       <ul style="margin:8px 0 8px 18px;padding:0;">
         <li>You will now see all ${nB} questions from the test again, with your answers. Your answers are final and can no longer be changed.</li>
         <li>For each question, tell us how sure you are that your answer is correct, from 0 to 100 percent.</li>
-        <li>You have <b>3 minutes in total</b> for all ${nB} questions. The red timer at the top right shows the time left; it starts when you click &ldquo;Begin Part 2&rdquo;. When time runs out, this task is submitted automatically.</li>
+        <li>You have <b>4 minutes in total</b> for all ${nB} questions. The red timer at the top right shows the time left; it starts when you click &ldquo;Begin Part 2&rdquo;. When time runs out, this task is submitted automatically.</li>
       </ul>
       <b>How the confidence answer is paid (up to Rs. ${STAGE3_WIN_AMOUNT}).</b> At the end, the computer picks <b>one question at random</b> and a robot whose accuracy is a random number from 0 to 100 percent.
       <ul style="margin:8px 0 8px 18px;padding:0;">
